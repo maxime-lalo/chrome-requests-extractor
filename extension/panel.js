@@ -1,7 +1,9 @@
 // --- State ---
 const requests = [];
 const selectedIds = new Set();
+const expandedIds = new Set();
 let filter = "";
+let recording = true;
 const wsConnections = new Map(); // CDP requestId -> index in requests[]
 
 // --- DOM refs ---
@@ -10,6 +12,8 @@ const filterInput = document.getElementById("filterInput");
 const clearBtn = document.getElementById("clearBtn");
 const downloadBtn = document.getElementById("downloadBtn");
 const selectAllBtn = document.getElementById("selectAllBtn");
+const selectAllCheckbox = document.getElementById("selectAllCheckbox");
+const recordingDot = document.getElementById("recordingDot");
 const statusLeft = document.getElementById("statusLeft");
 const statusRight = document.getElementById("statusRight");
 const progress = document.getElementById("progress");
@@ -63,6 +67,29 @@ function getInitiatorFrames(initiator) {
 
 // --- Rendering ---
 
+function formatTime(ms) {
+  if (ms == null || ms < 0) return "-";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+function timeClass(ms) {
+  if (ms == null || ms < 0) return "";
+  if (ms < 300) return "fast";
+  if (ms < 1000) return "medium";
+  return "slow";
+}
+
+function timeTooltip(entry) {
+  const t = entry.timings;
+  if (!t) return "";
+  const parts = [];
+  for (const k of ["blocked", "dns", "connect", "ssl", "send", "wait", "receive"]) {
+    if (typeof t[k] === "number" && t[k] >= 0) parts.push(`${k}: ${t[k].toFixed(1)} ms`);
+  }
+  return parts.join("\n");
+}
+
 function matchesFilter(entry) {
   if (!filter) return true;
   const url = entry.request.url.toLowerCase();
@@ -84,6 +111,7 @@ function renderAll() {
 
 function renderRequest(entry, index) {
   const isSelected = selectedIds.has(index);
+  const isExpanded = expandedIds.has(index);
   const initiator = entry._initiator;
   const sourceUrls = extractSourceUrls(initiator);
   const frames = getInitiatorFrames(initiator);
@@ -102,30 +130,37 @@ function renderRequest(entry, index) {
     catch { return entry.request.url; }
   })();
 
+  const timeMs = isWs ? null : entry.time;
+  const timeDisplay = isWs ? "-" : formatTime(timeMs);
+  const timeCls = isWs ? "" : timeClass(timeMs);
+  const timeTitle = isWs ? "" : timeTooltip(entry);
+
   tr.innerHTML = `
     <td><input type="checkbox" ${isSelected ? "checked" : ""}></td>
     <td class="method${isWs ? ' ws' : ''}">${entry.request.method}</td>
     <td class="url" title="${entry.request.url}">${urlPath}</td>
     <td class="status ${statusClass}">${statusDisplay}</td>
+    <td class="time ${timeCls}" title="${timeTitle}">${timeDisplay}</td>
     <td class="sources-count">${sourceUrls.size || "-"}</td>
   `;
 
-  // Click to select/deselect
+  // Click on the row toggles the detail expansion (checkbox handles selection separately)
   tr.addEventListener("click", (e) => {
     if (e.target.tagName === "INPUT") return;
-    toggleSelect(index);
+    toggleExpand(index);
   });
 
   const checkbox = tr.querySelector("input");
+  checkbox.addEventListener("click", (e) => e.stopPropagation());
   checkbox.addEventListener("change", () => toggleSelect(index));
 
   requestBody.appendChild(tr);
 
   // Initiator detail row
   const detailTr = document.createElement("tr");
-  detailTr.className = `initiator-detail${isSelected ? " open" : ""}`;
+  detailTr.className = `initiator-detail${isExpanded ? " open" : ""}`;
   const detailTd = document.createElement("td");
-  detailTd.colSpan = 5;
+  detailTd.colSpan = 6;
 
   // Payload (request body)
   const postData = entry.request.postData;
@@ -199,9 +234,19 @@ function toggleSelect(index) {
   renderAll();
 }
 
+function toggleExpand(index) {
+  if (expandedIds.has(index)) {
+    expandedIds.delete(index);
+  } else {
+    expandedIds.add(index);
+  }
+  renderAll();
+}
+
 function updateStatus() {
   const total = requests.length;
-  const visible = requestBody.querySelectorAll(".request-row").length;
+  const visibleRows = requestBody.querySelectorAll(".request-row");
+  const visible = visibleRows.length;
   statusLeft.textContent = filter
     ? `${visible}/${total} requêtes`
     : `${total} requêtes`;
@@ -219,6 +264,20 @@ function updateStatus() {
   statusRight.textContent = selectedIds.size
     ? `${selectedIds.size} sélectionnées — ${allSources.size} sources`
     : "";
+
+  // Update header "select all" checkbox state based on visible rows
+  const visibleIndices = [...visibleRows].map((r) => parseInt(r.dataset.index));
+  const selectedVisibleCount = visibleIndices.filter((i) => selectedIds.has(i)).length;
+  if (visibleIndices.length === 0 || selectedVisibleCount === 0) {
+    selectAllCheckbox.checked = false;
+    selectAllCheckbox.indeterminate = false;
+  } else if (selectedVisibleCount === visibleIndices.length) {
+    selectAllCheckbox.checked = true;
+    selectAllCheckbox.indeterminate = false;
+  } else {
+    selectAllCheckbox.checked = false;
+    selectAllCheckbox.indeterminate = true;
+  }
 }
 
 // --- Source map extraction ---
@@ -274,6 +333,9 @@ async function downloadZip() {
     const manifestEntry = {
       method: entry.request.method,
       url: entry.request.url,
+      startedDateTime: entry.startedDateTime ?? null,
+      time: entry.time ?? null,
+      timings: entry.timings ?? null,
       request: {
         headers: entry.request.headers,
         queryString: entry.request.queryString,
@@ -386,22 +448,38 @@ filterInput.addEventListener("input", (e) => {
 clearBtn.addEventListener("click", () => {
   requests.length = 0;
   selectedIds.clear();
+  expandedIds.clear();
   wsConnections.clear();
   renderAll();
 });
 
-selectAllBtn.addEventListener("click", () => {
-  // If all visible are selected, deselect all. Otherwise select all visible.
+function setSelectionForVisible(shouldSelect) {
   const visibleRows = requestBody.querySelectorAll(".request-row");
   const visibleIndices = [...visibleRows].map((r) => parseInt(r.dataset.index));
-  const allSelected = visibleIndices.every((i) => selectedIds.has(i));
-
-  if (allSelected) {
-    for (const i of visibleIndices) selectedIds.delete(i);
-  } else {
-    for (const i of visibleIndices) selectedIds.add(i);
+  for (const i of visibleIndices) {
+    if (shouldSelect) selectedIds.add(i);
+    else selectedIds.delete(i);
   }
   renderAll();
+}
+
+selectAllBtn.addEventListener("click", () => {
+  const visibleRows = requestBody.querySelectorAll(".request-row");
+  const visibleIndices = [...visibleRows].map((r) => parseInt(r.dataset.index));
+  const allSelected = visibleIndices.length > 0 && visibleIndices.every((i) => selectedIds.has(i));
+  setSelectionForVisible(!allSelected);
+});
+
+selectAllCheckbox.addEventListener("change", () => {
+  setSelectionForVisible(selectAllCheckbox.checked);
+});
+
+recordingDot.addEventListener("click", () => {
+  recording = !recording;
+  recordingDot.classList.toggle("stopped", !recording);
+  recordingDot.title = recording
+    ? "Enregistrement actif — cliquer pour suspendre"
+    : "Enregistrement suspendu — cliquer pour reprendre";
 });
 
 downloadBtn.addEventListener("click", downloadZip);
@@ -409,6 +487,7 @@ downloadBtn.addEventListener("click", downloadZip);
 // --- Capture requests ---
 
 chrome.devtools.network.onRequestFinished.addListener((request) => {
+  if (!recording) return;
   requests.push(request);
   if (matchesFilter(request)) {
     renderRequest(request, requests.length - 1);
@@ -454,6 +533,7 @@ function parseStackString(stackStr) {
 }
 
 function handleWsEvent(evt) {
+  if (!recording) return;
   if (evt.type === "created") {
     const entry = {
       _isWebSocket: true,

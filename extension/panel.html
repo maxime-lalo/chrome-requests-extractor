@@ -67,6 +67,7 @@
       background: #e74c3c;
       animation: pulse 1.5s infinite;
       flex-shrink: 0;
+      cursor: pointer;
     }
     .recording-dot.stopped { background: #555; animation: none; }
     @keyframes pulse {
@@ -131,6 +132,14 @@
     .request-row .status { width: 40px; }
     .request-row .status.ok { color: #4ec9b0; }
     .request-row .status.err { color: #f44747; }
+    .request-row .time {
+      width: 60px;
+      text-align: right;
+      color: #888;
+    }
+    .request-row .time.fast { color: #4ec9b0; }
+    .request-row .time.medium { color: #dcdcaa; }
+    .request-row .time.slow { color: #f44747; }
     .request-row .sources-count {
       width: 30px;
       text-align: center;
@@ -222,7 +231,7 @@
 </head>
 <body>
   <div class="toolbar">
-    <div class="recording-dot" id="recordingDot"></div>
+    <div class="recording-dot" id="recordingDot" title="Enregistrement actif — cliquer pour suspendre"></div>
     <input type="text" id="filterInput" placeholder="Filtrer les requêtes...">
     <button id="selectAllBtn" title="Tout sélectionner">All</button>
     <button id="clearBtn">Clear</button>
@@ -233,10 +242,11 @@
     <table>
       <thead>
         <tr>
-          <th style="width:20px"></th>
+          <th style="width:20px"><input type="checkbox" id="selectAllCheckbox" title="Tout sélectionner"></th>
           <th style="width:50px">Method</th>
           <th>URL</th>
           <th style="width:40px">Status</th>
+          <th style="width:60px" title="Durée totale de la requête">Time</th>
           <th style="width:30px" title="Nombre de sources initiator">Src</th>
         </tr>
       </thead>
